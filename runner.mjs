@@ -7,7 +7,8 @@ import { loadConfig, loadRecords, addRecords, saveConfig, writeSnapshot, loadDai
 import { preview, balance, claim, jwtSubject, reportActivation, marketingDeliveries, appVersion, noteRemoteVersion, remoteVersionInfo } from "./lib/zcode.mjs"
 import { fetchLatestVersion, VERSION_SOURCES } from "./lib/version.mjs"
 import { attestation, captchaConfig } from "./lib/captcha.mjs"
-import { batchOf } from "./lib/reconcile.mjs"
+import { batchOf, isGiftPlan } from "./lib/reconcile.mjs"
+import { reasonText } from "./lib/reasons.mjs"
 import { fmtTokens } from "./lib/units.mjs"
 
 // 插件自身版本（面板展示用）：直接读同目录的 package.json
@@ -99,10 +100,12 @@ const claimPlan = async (account, plan, cfg) => {
     entry.code = r.code
     if (r.code === 0) { entry.status = "claimed" }
     else if (r.code === 1003) { entry.status = "done"; entry.reason = "已领过（target already exists）" }
-    else if (r.code === 3007) { entry.status = "captcha"; entry.reason = "人机验证被拒：" + (r.msg || "3007") }
-    else { entry.status = "failed"; entry.reason = `code ${r.code} ${r.msg}`.trim() }
+    else if (r.code === 3007) { entry.status = "captcha"; entry.reason = "人机验证被拒（3007）" + (r.msg ? "：" + r.msg : "") }
+    else { entry.status = "failed"; entry.reason = reasonText(`code ${r.code} ${r.msg}`.trim()) }
   } catch (e) {
-    entry.reason = String(e?.message ?? e).slice(0, 200)
+    const msg = String(e?.message ?? e)
+    if (/^captcha (failed|error)/i.test(msg) || /^captcha timed out/i.test(msg)) entry.status = "captcha"
+    entry.reason = reasonText(msg).slice(0, 200)
   }
   return entry
 }
@@ -274,12 +277,11 @@ export const tick = async ({ force = false, panelActive = true } = {}) => {
   }
 
   // 已领取 = 账号当前【实际持有】的礼包（balance 为准，不依赖插件执行记录）
-  // 礼包判定：plan id 带种类后缀（wk / trust…）的才算礼包；基础 Start Plan 不算
+  // 礼包判定见 isGiftPlan：带 kind 后缀的算；裸日期按名称排除基础 Start Plan。
   const heldGifts = []
   for (const v of accountViews) {
     for (const p of v.plans ?? []) {
-      const b = batchOf(p.plan)
-      if (!b?.kind) continue
+      if (!isGiftPlan(p)) continue
       heldGifts.push({ account: v.name, planId: p.plan, name: p.name, units: p.units ?? 0, starts: p.starts })
     }
   }
@@ -318,7 +320,7 @@ export const tick = async ({ force = false, panelActive = true } = {}) => {
     updated: Date.now(),
     config: { enabled: cfg.enabled, intervalMin: cfg.intervalMin, unitStyle: cfg.unitStyle, versionSource: cfg.versionSource, lastRequest: cfg.lastRequest },
     version: { plugin: PLUGIN_VERSION, app: appVersion(), source: cfg.versionSource, remote: rv.version, via: rv.via, error: rv.error, checkedAt: rv.at || null },
-    stats, accounts: accountViews, records: all.slice(-100).reverse(),
+    stats, accounts: accountViews, records: all.slice().reverse(),
   })
   return { stats, records }
 }

@@ -4,7 +4,7 @@
 // gift was never claimed still gets an EMPTY preview, so preview cannot be
 // the only source of truth.
 import { describe, expect, test } from "bun:test"
-import { batchOf, candidatesFor, planIdFor, reconcile } from "../lib/reconcile.mjs"
+import { batchOf, candidatesFor, isGiftPlan, planIdFor, reconcile } from "../lib/reconcile.mjs"
 
 const plan = (planId, units = 500000000) => ({
   plan_id: planId,
@@ -22,6 +22,12 @@ describe("batchOf", () => {
   test("an id that is not a plan id has no batch", () => {
     expect(batchOf("some-other-plan")).toBeNull()
     expect(batchOf(undefined)).toBeNull()
+  })
+
+  test("gift detection keeps bare-date global builds and drops the base Start Plan", () => {
+    expect(isGiftPlan({ plan: "zcode-v3-start-plan-1112", name: "ZCODE GLOBAL BUILD" })).toBe(true)
+    expect(isGiftPlan({ plan: "zcode-v3-start-plan-0817", name: "ZCode Start Plan" })).toBe(false)
+    expect(isGiftPlan({ plan: "zcode-v3-start-plan-1106-wk", name: "Weekend Build" })).toBe(true)
   })
 })
 

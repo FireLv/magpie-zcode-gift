@@ -26,6 +26,11 @@ const STATUS_TEXT = {
   failed: "失败", skipped: "跳过",
 }
 
+let lastSnapshot = null
+let recordPeriod = "today"
+let recordPage = 1
+let recordOnlySuccess = true
+
 let myRequestId = null
 let pokeId = null          // 「切回本页」唤醒请求的在途 id
 let clearedRequest = null  // 已清理过的无人认领旧请求
@@ -71,6 +76,7 @@ function versionLine(v) {
 
 function render(snap) {
   if (!snap) { $("updated").textContent = "后台服务尚未产生数据"; $("version").textContent = ""; return }
+  lastSnapshot = snap
   const { config = {}, stats = {}, accounts = [], records = [] } = snap
   const style = config.unitStyle || "zh"
 
@@ -92,28 +98,7 @@ function render(snap) {
   if (!$("unitStyle").dataset.touched) $("unitStyle").value = style
   if (!$("versionSource").dataset.touched) $("versionSource").value = config.versionSource || "github"
 
-  const rec = $("records")
-  if (!records.length) rec.textContent = "暂无记录"
-  else {
-    rec.innerHTML = ""
-    const table = document.createElement("table")
-    table.innerHTML = "<thead><tr><th>时间</th><th>账号</th><th>礼包</th><th>数量</th><th>状态</th><th>说明</th></tr></thead>"
-    const body = document.createElement("tbody")
-    for (const r of records) {
-      const tr = document.createElement("tr")
-      tr.className = r.status
-      const cells = [
-        when(r.time), r.account ?? "", r.plan ?? "",
-        r.units != null ? fmt(r.units, style) : "–",
-        STATUS_TEXT[r.status] ?? r.status,
-        r.reason ?? "",
-      ]
-      for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td) }
-      body.appendChild(tr)
-    }
-    table.appendChild(body)
-    rec.appendChild(table)
-  }
+  renderRecords(records, accounts, style)
 
   const acc = $("accounts")
   if (!accounts.length) acc.textContent = "暂无数据（先在供应商里登录账号）"
@@ -212,6 +197,130 @@ function render(snap) {
   }
 }
 
+function recordStatusText(r) {
+  if (r.status === "failed" && /^captcha (failed|error)|^captcha timed out/i.test(String(r.reason ?? ""))) return "需人机验证"
+  return STATUS_TEXT[r.status] ?? r.status
+}
+
+function recordUnits(r, accounts) {
+  if (r.units != null) return r.units
+  const account = accounts.find((a) => a.name === r.account)
+  const plan = account?.plans?.find((p) => p.plan === r.plan)
+  return plan?.units ?? null
+}
+
+function appendPageButton(pager, label, page, disabled, current) {
+  const b = document.createElement("button")
+  b.type = "button"
+  b.textContent = label
+  b.dataset.recordPage = String(page)
+  if (current) b.setAttribute("aria-current", "page")
+  if (disabled) b.disabled = true
+  pager.appendChild(b)
+}
+
+// 领取记录：时间范围、成功统计、只看成功、分页；数据都来自 sidecar 快照。
+function renderRecords(records, accounts, style) {
+  const V = window.RecordsView
+  const rec = $("records")
+  const pager = $("records-pager")
+  if (!V || !rec || !pager) return
+
+  const customStart = $("records-start")?.value || ""
+  const customEnd = $("records-end")?.value || ""
+  const periodRows = V.filterRecords(records, {
+    period: recordPeriod,
+    onlySuccess: false,
+    customStart,
+    customEnd,
+  })
+  const summary = V.summarize(periodRows, accounts)
+  const rows = recordOnlySuccess ? periodRows.filter((r) => r.status === "claimed") : periodRows
+  const paged = V.paginate(rows, recordPage, V.PAGE_SIZE)
+  recordPage = paged.page
+
+  document.querySelectorAll("#record-periods [data-record-period]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.recordPeriod === recordPeriod))
+  })
+  const custom = $("records-custom")
+  if (custom) custom.hidden = recordPeriod !== "custom"
+
+  const sum = $("records-summary")
+  if (sum) {
+    sum.replaceChildren()
+    const total = document.createElement("span")
+    total.className = "total"
+    total.textContent = "共成功 " + summary.total + " 次"
+    sum.appendChild(total)
+    for (const a of summary.accounts) {
+      const chip = document.createElement("span")
+      chip.className = "chip"
+      chip.textContent = a.name + " " + a.count + " 次"
+      sum.appendChild(chip)
+    }
+  }
+
+  if (!rows.length) {
+    rec.textContent = records.length ? "当前筛选没有记录" : "暂无记录"
+  } else {
+    rec.innerHTML = ""
+    const table = document.createElement("table")
+    table.className = "records-table"
+    table.innerHTML = "<thead><tr><th>时间</th><th>账号</th><th>礼包</th><th>数量</th><th>状态</th><th>说明</th></tr></thead>"
+    const body = document.createElement("tbody")
+    for (const r of paged.rows) {
+      const tr = document.createElement("tr")
+      tr.className = r.status
+      const units = recordUnits(r, accounts)
+      const cells = [
+        when(r.time),
+        r.account ?? "",
+        r.plan ?? "",
+        units != null ? fmt(units, style) : "–",
+        recordStatusText(r),
+        V.reasonText(r.reason),
+      ]
+      for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td) }
+      body.appendChild(tr)
+    }
+    table.appendChild(body)
+    rec.appendChild(table)
+  }
+
+  pager.replaceChildren()
+  if (paged.pages <= 1) {
+    pager.hidden = true
+    return
+  }
+  pager.hidden = false
+  appendPageButton(pager, "上一页", paged.page - 1, paged.page <= 1, false)
+  const pages = paged.pages
+  const from = Math.max(1, paged.page - 2)
+  const to = Math.min(pages, paged.page + 2)
+  if (from > 1) {
+    appendPageButton(pager, "1", 1, false, paged.page === 1)
+    if (from > 2) {
+      const span = document.createElement("span")
+      span.textContent = "…"
+      pager.appendChild(span)
+    }
+  }
+  for (let i = from; i <= to; i++) appendPageButton(pager, String(i), i, false, i === paged.page)
+  if (to < pages) {
+    if (to < pages - 1) {
+      const span = document.createElement("span")
+      span.textContent = "…"
+      pager.appendChild(span)
+    }
+    appendPageButton(pager, String(pages), pages, false, paged.page === pages)
+  }
+  appendPageButton(pager, "下一页", paged.page + 1, paged.page >= pages, false)
+  const info = document.createElement("span")
+  info.className = "info"
+  info.textContent = "第 " + paged.page + " / " + pages + " 页 · 共 " + paged.total + " 条"
+  pager.appendChild(info)
+}
+
 function readData() {
   if (lastVisible === false) return // 切走：暂停面板数据读取与渲染（领取任务在后台照常）
   const s = document.createElement("script")
@@ -247,6 +356,33 @@ document.addEventListener("click", (e) => {
 // 侧车把 __clearRecords 也当 config 处理：这里直接映射到清空端点
 const origSend = send
 // 简化：清空记录走独立标记，由插件转发 /api/records/clear
+
+document.addEventListener("click", (e) => {
+  const tab = e.target.closest?.("[data-record-period]")
+  if (tab) {
+    recordPeriod = tab.dataset.recordPeriod
+    recordPage = 1
+    if (lastSnapshot) render(lastSnapshot)
+    return
+  }
+  const page = e.target.closest?.("[data-record-page]")
+  if (page && !page.disabled) {
+    recordPage = Number(page.dataset.recordPage) || 1
+    if (lastSnapshot) render(lastSnapshot)
+  }
+})
+
+document.addEventListener("change", (e) => {
+  if (e.target?.id === "records-only-success") {
+    recordOnlySuccess = !!e.target.checked
+    recordPage = 1
+    if (lastSnapshot) render(lastSnapshot)
+  }
+  if (e.target?.id === "records-start" || e.target?.id === "records-end") {
+    recordPage = 1
+    if (lastSnapshot) render(lastSnapshot)
+  }
+})
 
 readData()
 setInterval(readData, 5000)
